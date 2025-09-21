@@ -1,5 +1,7 @@
 *
 !*.*
+!data/
+!data/*.json
 *.o
 ggml-common.h
 **/*.swp

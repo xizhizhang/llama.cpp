@@ -64,6 +64,8 @@ struct llama_vocab {
     ~llama_vocab();
 
     void load(llama_model_loader & ml, const LLM_KV & kv);
+    void load_from_gguf(const std::string & fname);
+    void load_from_json(const std::string & fname);
 
     std::string get_tokenizer_model() const;
     std::string get_tokenizer_pre() const;
@@ -73,6 +75,8 @@ struct llama_vocab {
 
     uint32_t n_tokens() const;
     uint32_t n_token_types() const;
+
+    bool has_tokenizer() const;
 
     std::string type_name() const;
 

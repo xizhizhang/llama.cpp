@@ -1,4 +1,5 @@
 #include "llama-vocab.h"
+#include "llama-vocab-api.h"
 
 #include "ggml.h"
 #include "gguf.h"
@@ -7,19 +8,157 @@
 
 #include "unicode.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstring>
 #include <forward_list>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <queue>
 #include <set>
+#include <string>
 #include <unordered_map>
+
+namespace {
+
+struct gguf_vocab_loader {
+    gguf_context_ptr meta;
+    llm_arch arch = LLM_ARCH_UNKNOWN;
+    std::string arch_name;
+    LLM_KV kv;
+
+    explicit gguf_vocab_loader(const std::string & fname) : kv(LLM_ARCH_UNKNOWN) {
+        gguf_init_params params = {};
+        params.no_alloc = true;
+        params.ctx = nullptr;
+        meta = gguf_context_ptr(gguf_init_from_file(fname.c_str(), params));
+        if (!meta) {
+            throw std::runtime_error(format("failed to open gguf file '%s'", fname.c_str()));
+        }
+
+        const int arch_idx = gguf_find_key(meta.get(), "general.architecture");
+        if (arch_idx >= 0) {
+            arch_name = gguf_get_val_str(meta.get(), arch_idx);
+            arch = llm_arch_from_string(arch_name);
+        }
+
+        if (arch_name.empty() && arch != LLM_ARCH_UNKNOWN) {
+            arch_name = llm_arch_name(arch);
+        }
+
+        kv = LLM_KV(arch);
+    }
+
+    llm_arch get_arch() const {
+        return arch;
+    }
+
+    bool get_key(enum llm_kv kid, std::string & result, bool required = true);
+    bool get_key(enum llm_kv kid, uint32_t & result, bool required = true);
+    bool get_key(enum llm_kv kid, bool & result, bool required = true);
+
+private:
+    int find_key_index(enum llm_kv kid, std::string & key) const;
+};
+
+int gguf_vocab_loader::find_key_index(enum llm_kv kid, std::string & key) const {
+    key = kv(kid);
+    int idx = gguf_find_key(meta.get(), key.c_str());
+    if (idx >= 0) {
+        return idx;
+    }
+
+    if (kid == LLM_KV_VOCAB_SIZE && !arch_name.empty()) {
+        const std::string alt = arch_name + ".vocab_size";
+        if (alt != key) {
+            idx = gguf_find_key(meta.get(), alt.c_str());
+            if (idx >= 0) {
+                key = alt;
+            }
+        }
+    }
+
+    return idx;
+}
+
+bool gguf_vocab_loader::get_key(enum llm_kv kid, std::string & result, bool required) {
+    std::string key;
+    const int idx = find_key_index(kid, key);
+    if (idx < 0) {
+        if (required) {
+            throw std::runtime_error(format("key not found in gguf: %s", key.c_str()));
+        }
+        return false;
+    }
+
+    const enum gguf_type type = gguf_get_kv_type(meta.get(), idx);
+    if (type != GGUF_TYPE_STRING) {
+        throw std::runtime_error(format("unexpected type for key %s: %s", key.c_str(), gguf_type_name(type)));
+    }
+
+    result = gguf_get_val_str(meta.get(), idx);
+    return true;
+}
+
+bool gguf_vocab_loader::get_key(enum llm_kv kid, uint32_t & result, bool required) {
+    std::string key;
+    const int idx = find_key_index(kid, key);
+    if (idx < 0) {
+        if (required) {
+            throw std::runtime_error(format("key not found in gguf: %s", key.c_str()));
+        }
+        return false;
+    }
+
+    const enum gguf_type type = gguf_get_kv_type(meta.get(), idx);
+    switch (type) {
+        case GGUF_TYPE_UINT32:
+            result = gguf_get_val_u32(meta.get(), idx);
+            break;
+        case GGUF_TYPE_INT32:
+            {
+                const int32_t value = gguf_get_val_i32(meta.get(), idx);
+                if (value < 0) {
+                    throw std::runtime_error(format("negative value for key %s", key.c_str()));
+                }
+                result = (uint32_t) value;
+            }
+            break;
+        default:
+            throw std::runtime_error(format("unexpected type for key %s: %s", key.c_str(), gguf_type_name(type)));
+    }
+
+    return true;
+}
+
+bool gguf_vocab_loader::get_key(enum llm_kv kid, bool & result, bool required) {
+    std::string key;
+    const int idx = find_key_index(kid, key);
+    if (idx < 0) {
+        if (required) {
+            throw std::runtime_error(format("key not found in gguf: %s", key.c_str()));
+        }
+        return false;
+    }
+
+    const enum gguf_type type = gguf_get_kv_type(meta.get(), idx);
+    if (type != GGUF_TYPE_BOOL) {
+        throw std::runtime_error(format("unexpected type for key %s: %s", key.c_str(), gguf_type_name(type)));
+    }
+
+    result = gguf_get_val_bool(meta.get(), idx);
+    return true;
+}
+
+} // namespace
 
 //
 // helpers
@@ -1596,6 +1735,9 @@ struct llama_vocab::impl {
 
     ~impl() = default;
 
+    template<typename Loader>
+    void load_with_loader(Loader & ml, const LLM_KV & kv);
+
     void load(llama_model_loader & ml, const LLM_KV & kv);
 
     enum llama_vocab_type get_type() const;
@@ -1665,7 +1807,8 @@ private:
     const llama_vocab & vocab;
 };
 
-void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+template<typename Loader>
+void llama_vocab::impl::load_with_loader(Loader & ml, const LLM_KV & kv) {
     struct gguf_context * ctx = ml.meta.get();
 
     // determine vocab type
@@ -3191,6 +3334,12 @@ int32_t llama_vocab::impl::detokenize(
     return total <= text_len_max ? total : -total;
 }
 
+#ifndef LLAMA_VOCAB_STANDALONE
+void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+    load_with_loader(ml, kv);
+}
+#endif
+
 void llama_vocab::impl::print_info() const {
     LLAMA_LOG_INFO("%s: vocab type       = %s\n",     __func__, type_name().c_str());
     LLAMA_LOG_INFO("%s: n_vocab          = %u\n",     __func__, vocab.n_tokens());
@@ -3228,8 +3377,112 @@ llama_vocab::llama_vocab() : pimpl(new impl(*this)) {
 llama_vocab::~llama_vocab() {
 }
 
+#ifndef LLAMA_VOCAB_STANDALONE
 void llama_vocab::load(llama_model_loader & ml, const LLM_KV & kv) {
     pimpl->load(ml, kv);
+}
+#endif
+
+void llama_vocab::load_from_gguf(const std::string & fname) {
+    gguf_vocab_loader loader(fname);
+    const LLM_KV kv(loader.get_arch());
+    pimpl->load_with_loader(loader, kv);
+}
+
+void llama_vocab::load_from_json(const std::string & fname) {
+    std::ifstream ifs(fname);
+    if (!ifs) {
+        throw std::runtime_error(format("failed to open vocab json '%s'", fname.c_str()));
+    }
+
+    nlohmann::json data = nlohmann::json::parse(ifs, nullptr, true, true);
+    if (!data.is_object()) {
+        throw std::runtime_error(format("vocab json '%s' must contain an object", fname.c_str()));
+    }
+
+    auto & impl_ref = *pimpl;
+
+    impl_ref.n_token_types = 0;
+    impl_ref.tokenizer_model = "json";
+    impl_ref.tokenizer_pre.clear();
+    impl_ref.type = LLAMA_VOCAB_TYPE_BPE;
+    impl_ref.pre_type = LLAMA_VOCAB_PRE_TYPE_DEFAULT;
+    impl_ref.max_token_len = 0;
+
+    impl_ref.special_bos_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_eos_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_eot_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_eom_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_unk_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_sep_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_pad_id  = LLAMA_TOKEN_NULL;
+    impl_ref.special_mask_id = LLAMA_TOKEN_NULL;
+
+    impl_ref.linefeed_id = LLAMA_TOKEN_NULL;
+
+    impl_ref.special_fim_pre_id = LLAMA_TOKEN_NULL;
+    impl_ref.special_fim_suf_id = LLAMA_TOKEN_NULL;
+    impl_ref.special_fim_mid_id = LLAMA_TOKEN_NULL;
+    impl_ref.special_fim_pad_id = LLAMA_TOKEN_NULL;
+    impl_ref.special_fim_rep_id = LLAMA_TOKEN_NULL;
+    impl_ref.special_fim_sep_id = LLAMA_TOKEN_NULL;
+
+    impl_ref.add_space_prefix           = false;
+    impl_ref.add_bos                    = false;
+    impl_ref.add_eos                    = false;
+    impl_ref.add_sep                    = false;
+    impl_ref.ignore_merges              = false;
+    impl_ref.clean_spaces               = false;
+    impl_ref.remove_extra_whitespaces   = false;
+    impl_ref.escape_whitespaces         = true;
+    impl_ref.treat_whitespace_as_suffix = false;
+
+    impl_ref.token_to_id.clear();
+    impl_ref.id_to_token.clear();
+    impl_ref.cache_special_tokens.clear();
+    impl_ref.cache_token_to_piece.clear();
+    impl_ref.bpe_ranks.clear();
+    impl_ref.special_eog_ids.clear();
+    impl_ref.tokenizer.reset();
+    impl_ref.precompiled_charsmap.clear();
+
+    size_t max_id = 0;
+    for (const auto & item : data.items()) {
+        if (!item.value().is_number_unsigned()) {
+            throw std::runtime_error(format("vocab json '%s' contains non-integer id for token '%s'", fname.c_str(), item.key().c_str()));
+        }
+        max_id = std::max(max_id, static_cast<size_t>(item.value().get<uint32_t>()));
+    }
+
+    impl_ref.id_to_token.assign(max_id + 1, {});
+
+    for (const auto & item : data.items()) {
+        const std::string token = item.key();
+        const uint32_t id = item.value().get<uint32_t>();
+
+        if (impl_ref.token_to_id.count(token) != 0) {
+            throw std::runtime_error(format("duplicate token '%s' in vocab json '%s'", token.c_str(), fname.c_str()));
+        }
+
+        impl_ref.token_to_id[token] = id;
+
+        auto & td = impl_ref.id_to_token.at(id);
+        td.text = token;
+        td.score = 0.0f;
+        td.attr = LLAMA_TOKEN_ATTR_NORMAL;
+
+        impl_ref.max_token_len = std::max(impl_ref.max_token_len, static_cast<int>(token.size()));
+    }
+
+    impl_ref.cache_token_to_piece.resize(impl_ref.id_to_token.size());
+    for (size_t i = 0; i < impl_ref.id_to_token.size(); ++i) {
+        impl_ref.cache_token_to_piece[i] = impl_ref.id_to_token[i].text;
+    }
+
+    const auto lf_it = impl_ref.token_to_id.find("\n");
+    if (lf_it != impl_ref.token_to_id.end()) {
+        impl_ref.linefeed_id = lf_it->second;
+    }
 }
 
 std::string llama_vocab::get_tokenizer_model() const {
@@ -3254,6 +3507,10 @@ uint32_t llama_vocab::n_tokens() const {
 
 uint32_t llama_vocab::n_token_types() const {
     return (uint32_t) pimpl->n_token_types;
+}
+
+bool llama_vocab::has_tokenizer() const {
+    return pimpl->tokenizer != nullptr;
 }
 
 std::string llama_vocab::type_name() const{
@@ -3766,6 +4023,175 @@ llama_token llama_token_fim_rep(const struct llama_vocab * vocab) {
 llama_token llama_token_fim_sep(const struct llama_vocab * vocab) {
     return llama_vocab_fim_sep(vocab);
 }
+
+struct llama_vocab_context {
+    llama_vocab vocab;
+    std::string last_error;
+};
+
+static bool llama_vocab_context_load_gguf_impl(struct llama_vocab_context * ctx, const char * path) {
+    if (ctx == nullptr || path == nullptr) {
+        return false;
+    }
+    try {
+        ctx->vocab.load_from_gguf(path);
+        return true;
+    } catch (const std::exception & e) {
+        ctx->last_error = e.what();
+    } catch (...) {
+        ctx->last_error = "unknown error";
+    }
+    return false;
+}
+
+static bool llama_vocab_context_load_json_impl(struct llama_vocab_context * ctx, const char * path) {
+    if (ctx == nullptr || path == nullptr) {
+        return false;
+    }
+    try {
+        ctx->vocab.load_from_json(path);
+        return true;
+    } catch (const std::exception & e) {
+        ctx->last_error = e.what();
+    } catch (...) {
+        ctx->last_error = "unknown error";
+    }
+    return false;
+}
+
+extern "C" {
+
+LLAMA_API struct llama_vocab_context * llama_vocab_context_create(void) {
+    try {
+        return new llama_vocab_context();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+LLAMA_API void llama_vocab_context_destroy(struct llama_vocab_context * ctx) {
+    delete ctx;
+}
+
+LLAMA_API bool llama_vocab_context_load(struct llama_vocab_context * ctx, const char * path) {
+    if (ctx == nullptr || path == nullptr) {
+        return false;
+    }
+
+    ctx->last_error.clear();
+
+    const std::string fname(path);
+    auto ends_with_ci = [](const std::string & value, const std::string & suffix) {
+        if (suffix.size() > value.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < suffix.size(); ++i) {
+            char vc = static_cast<char>(std::tolower(static_cast<unsigned char>(value[value.size() - 1 - i])));
+            char sc = static_cast<char>(std::tolower(static_cast<unsigned char>(suffix[suffix.size() - 1 - i])));
+            if (vc != sc) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (ends_with_ci(fname, ".json")) {
+        if (llama_vocab_context_load_json_impl(ctx, path)) {
+            return true;
+        }
+        if (llama_vocab_context_load_gguf_impl(ctx, path)) {
+            return true;
+        }
+    } else {
+        if (llama_vocab_context_load_gguf_impl(ctx, path)) {
+            return true;
+        }
+        if (llama_vocab_context_load_json_impl(ctx, path)) {
+            return true;
+        }
+    }
+
+    if (ctx->last_error.empty()) {
+        ctx->last_error = "failed to load vocabulary";
+    }
+
+    return false;
+}
+
+LLAMA_API bool llama_vocab_context_load_gguf(struct llama_vocab_context * ctx, const char * path) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    ctx->last_error.clear();
+    if (llama_vocab_context_load_gguf_impl(ctx, path)) {
+        return true;
+    }
+    if (ctx->last_error.empty()) {
+        ctx->last_error = "failed to load gguf vocabulary";
+    }
+    return false;
+}
+
+LLAMA_API bool llama_vocab_context_load_json(struct llama_vocab_context * ctx, const char * path) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    ctx->last_error.clear();
+    if (llama_vocab_context_load_json_impl(ctx, path)) {
+        return true;
+    }
+    if (ctx->last_error.empty()) {
+        ctx->last_error = "failed to load json vocabulary";
+    }
+    return false;
+}
+
+LLAMA_API const char * llama_vocab_context_last_error(const struct llama_vocab_context * ctx) {
+    if (ctx == nullptr) {
+        return "invalid context";
+    }
+    return ctx->last_error.c_str();
+}
+
+LLAMA_API int32_t llama_vocab_context_n_tokens(const struct llama_vocab_context * ctx) {
+    if (ctx == nullptr) {
+        return 0;
+    }
+    return static_cast<int32_t>(ctx->vocab.n_tokens());
+}
+
+LLAMA_API const char * llama_vocab_context_token_text(const struct llama_vocab_context * ctx, llama_token token) {
+    if (ctx == nullptr) {
+        return nullptr;
+    }
+    if (token < 0 || static_cast<uint32_t>(token) >= ctx->vocab.n_tokens()) {
+        return nullptr;
+    }
+    return ctx->vocab.get_token_data(token).text.c_str();
+}
+
+LLAMA_API float llama_vocab_context_token_score(const struct llama_vocab_context * ctx, llama_token token) {
+    if (ctx == nullptr || token < 0 || static_cast<uint32_t>(token) >= ctx->vocab.n_tokens()) {
+        return 0.0f;
+    }
+    return ctx->vocab.get_token_data(token).score;
+}
+
+LLAMA_API llama_token_attr llama_vocab_context_token_attr(const struct llama_vocab_context * ctx, llama_token token) {
+    if (ctx == nullptr || token < 0 || static_cast<uint32_t>(token) >= ctx->vocab.n_tokens()) {
+        return LLAMA_TOKEN_ATTR_UNDEFINED;
+    }
+    return ctx->vocab.get_token_data(token).attr;
+}
+
+LLAMA_API bool llama_vocab_context_has_tokenizer(const struct llama_vocab_context * ctx) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    return ctx->vocab.has_tokenizer();
+}
+
+} // extern "C"
 
 //
 // tokenization

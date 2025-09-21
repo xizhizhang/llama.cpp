@@ -37,11 +37,26 @@ add_library(llama
             unicode.h
             )
 
-target_include_directories(llama PRIVATE .)
+target_include_directories(llama PRIVATE . ../vendor)
 target_include_directories(llama PUBLIC ../include)
 target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
 
 target_link_libraries(llama PUBLIC ggml)
+
+add_library(llama-vocab-core STATIC
+            llama-arch.cpp
+            llama-impl.cpp
+            llama-vocab.cpp
+            unicode-data.cpp
+            unicode.cpp
+            unicode.h
+            )
+
+target_include_directories(llama-vocab-core PUBLIC . ../include ../vendor)
+target_compile_features   (llama-vocab-core PRIVATE cxx_std_17)
+
+target_link_libraries(llama-vocab-core PUBLIC ggml)
+target_compile_definitions(llama-vocab-core PRIVATE LLAMA_VOCAB_STANDALONE)
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
