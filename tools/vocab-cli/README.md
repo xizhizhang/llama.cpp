@@ -30,7 +30,7 @@ llama-vocab-cli <vocab-file> <command> [options]
 - `list`：列出词表内容，支持分页、显示得分、属性等信息。
 - `piece <id>`：查看指定 token 的文本。
 - `find <substring>`：根据子串搜索 token。
-- `tokenize ...` / `detokenize ...`：在词表包含完整分词元数据时，可进行分词/反分词。
+- `tokenize ...` / `detokenize ...`：当前构建默认禁用分词能力，命令会提示尚未支持。
 
 ### 示例
 
@@ -115,10 +115,9 @@ llama-vocab-cli <vocab-file> <command> [options]
 cc example.c \
    -Iinclude \
    build/src/libllama-vocab-core.a \
-   build/bin/libggml.a \
-   -pthread -ldl -o example
+   -o example
 ```
 
-根据平台环境，还需要链接 `-lm`、`-lc++` 等依赖，请参照项目主 README 中关于 ggml/llama 的链接说明。
+根据平台环境，可能需要额外链接 `-lm` 或 `-lc++` 等系统库。
 
 欢迎根据需求扩展更多命令或输出格式。
