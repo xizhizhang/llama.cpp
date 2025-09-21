@@ -386,6 +386,12 @@ target_compile_definitions(ggml-base PRIVATE
     GGML_VERSION="${GGML_INSTALL_VERSION}"
     GGML_COMMIT="${GGML_BUILD_COMMIT}"
 )
+if (TARGET ggml-base-static)
+    target_compile_definitions(ggml-base-static PRIVATE
+        GGML_VERSION="${GGML_INSTALL_VERSION}"
+        GGML_COMMIT="${GGML_BUILD_COMMIT}"
+    )
+endif()
 message(STATUS "ggml version: ${GGML_INSTALL_VERSION}")
 message(STATUS "ggml commit:  ${GGML_BUILD_COMMIT}")
 
@@ -410,6 +416,7 @@ if (MSVC)
     endfunction()
 
     disable_msvc_warnings(ggml-base)
+    disable_msvc_warnings(ggml-base-static)
     disable_msvc_warnings(ggml)
     disable_msvc_warnings(ggml-cpu)
     disable_msvc_warnings(ggml-cpu-x64)

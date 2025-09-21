@@ -190,28 +190,33 @@ if (GGML_BACKEND_DL AND NOT BUILD_SHARED_LIBS)
     message(FATAL_ERROR "GGML_BACKEND_DL requires BUILD_SHARED_LIBS")
 endif()
 
-add_library(ggml-base
-            ../include/ggml.h
-            ../include/ggml-alloc.h
-            ../include/ggml-backend.h
-            ../include/ggml-cpp.h
-            ../include/ggml-opt.h
-            ../include/gguf.h
-            ggml.c
-            ggml.cpp
-            ggml-alloc.c
-            ggml-backend.cpp
-            ggml-opt.cpp
-            ggml-threading.cpp
-            ggml-threading.h
-            ggml-quants.c
-            ggml-quants.h
-            gguf.cpp)
+set(GGML_BASE_SOURCES
+    ../include/ggml.h
+    ../include/ggml-alloc.h
+    ../include/ggml-backend.h
+    ../include/ggml-cpp.h
+    ../include/ggml-opt.h
+    ../include/gguf.h
+    ggml.c
+    ggml.cpp
+    ggml-alloc.c
+    ggml-backend.cpp
+    ggml-opt.cpp
+    ggml-threading.cpp
+    ggml-threading.h
+    ggml-quants.c
+    ggml-quants.h
+    gguf.cpp)
 
-target_include_directories(ggml-base PRIVATE .)
-if (GGML_BACKEND_DL)
-    target_compile_definitions(ggml-base PUBLIC GGML_BACKEND_DL)
-endif()
+add_library(ggml-base ${GGML_BASE_SOURCES})
+add_library(ggml-base-static STATIC ${GGML_BASE_SOURCES})
+
+foreach(target ggml-base ggml-base-static)
+    target_include_directories(${target} PRIVATE .)
+    if (GGML_BACKEND_DL)
+        target_compile_definitions(${target} PUBLIC GGML_BACKEND_DL)
+    endif()
+endforeach()
 
 add_library(ggml
             ggml-backend-reg.cpp)
@@ -388,26 +393,30 @@ ggml_add_backend(WebGPU)
 ggml_add_backend(zDNN)
 ggml_add_backend(OpenCL)
 
-foreach (target ggml-base ggml)
+foreach (target ggml-base ggml-base-static ggml)
     target_include_directories(${target} PUBLIC    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include> $<INSTALL_INTERFACE:include>)
     target_compile_features   (${target} PRIVATE c_std_11 cxx_std_17) # don't bump
 endforeach()
 
-target_link_libraries(ggml-base PRIVATE Threads::Threads)
+target_link_libraries(ggml-base       PRIVATE Threads::Threads)
+target_link_libraries(ggml-base-static PUBLIC  Threads::Threads)
 
 find_library(MATH_LIBRARY m)
 if (MATH_LIBRARY)
     if (NOT WIN32 OR NOT DEFINED ENV{ONEAPI_ROOT})
-        target_link_libraries(ggml-base PRIVATE m)
+        target_link_libraries(ggml-base       PRIVATE m)
+        target_link_libraries(ggml-base-static PUBLIC  m)
     endif()
 endif()
 
 if (CMAKE_SYSTEM_NAME MATCHES "Android")
-    target_link_libraries(ggml-base PRIVATE dl)
+    target_link_libraries(ggml-base       PRIVATE dl)
+    target_link_libraries(ggml-base-static PUBLIC  dl)
 endif()
 
 if(CMAKE_SYSTEM_NAME MATCHES "visionOS")
-    target_compile_definitions(ggml-base PUBLIC _DARWIN_C_SOURCE)
+    target_compile_definitions(ggml-base       PUBLIC _DARWIN_C_SOURCE)
+    target_compile_definitions(ggml-base-static PUBLIC _DARWIN_C_SOURCE)
 endif()
 
 if (BUILD_SHARED_LIBS)

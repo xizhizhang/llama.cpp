@@ -55,7 +55,7 @@ add_library(llama-vocab-core STATIC
 target_include_directories(llama-vocab-core PUBLIC . ../include ../vendor)
 target_compile_features   (llama-vocab-core PRIVATE cxx_std_17)
 
-target_link_libraries(llama-vocab-core PUBLIC ggml)
+target_link_libraries(llama-vocab-core PUBLIC ggml-base-static)
 target_compile_definitions(llama-vocab-core PRIVATE LLAMA_VOCAB_STANDALONE)
 
 if (BUILD_SHARED_LIBS)
