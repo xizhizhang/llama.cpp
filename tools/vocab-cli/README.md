@@ -21,6 +21,22 @@ cmake --build build --target llama-vocab-cli
 
 构建成功后，可执行文件位于 `build/bin/llama-vocab-cli`。
 
+### 交叉编译
+
+`llama-vocab-cli` 只依赖 C++17 标准库，跨平台构建主要取决于交叉工具链配置。常见方式：
+
+  ```bash
+  cmake -S . -B build-riscv64 \
+        -DCMAKE_C_COMPILER=riscv64-unknown-linux-gnu-gcc \
+        -DCMAKE_CXX_COMPILER=riscv64-unknown-linux-gnu-g++ \
+        -DCMAKE_SYSTEM_NAME=Linux
+  cmake --build build-riscv64 --target llama-vocab-cli
+  ```
+
+  若需要自定义 sysroot，可附带 `-DCMAKE_SYSROOT=/opt/riscv/sysroot`。
+
+如需将产物安装到特定根目录，可额外设置 `CMAKE_INSTALL_PREFIX`，然后执行 `cmake --build <build-dir> --target install`。
+
 ## 基本用法
 
 ```
