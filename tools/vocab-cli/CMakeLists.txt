@@ -1,10 +1,19 @@
 set(TARGET llama-vocab-cli)
-add_executable(${TARGET} main.cpp)
+
+add_executable(${TARGET}
+    main.cpp
+    src/llama-vocab-core.cpp
+)
+
+target_include_directories(${TARGET} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(${TARGET} PRIVATE cxx_std_17)
+
 if(LLAMA_TOOLS_INSTALL)
     install(TARGETS ${TARGET} RUNTIME)
 endif()
-target_link_libraries(${TARGET} PRIVATE llama-vocab-core)
-target_compile_features(${TARGET} PRIVATE cxx_std_17)
 
 if (LLAMA_BUILD_TESTS)
     add_test(
